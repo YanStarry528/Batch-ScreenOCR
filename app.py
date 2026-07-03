@@ -125,8 +125,11 @@ def main():
             DataExporter.export_concat_txt(samples, output_dir, "ocr_test_matrix")
     else:
         print("[4/5] 运行模式: 交互模式，拉起可视化校对工单...")
+        is_bubble = (panels_config and len(panels_config) == 1
+                     and panels_config[0].get("mode") == "bubble")
         root = tk.Tk()
-        app = HumanVerifierApp(root, samples, on_save_callback=save_action)
+        app = HumanVerifierApp(root, samples, on_save_callback=save_action,
+                               bubble_mode=is_bubble)
         root.mainloop()
 
 if __name__ == "__main__":

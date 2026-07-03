@@ -42,6 +42,10 @@ ui_noise_filter:
     - "正在自动翻译"
     - "隐藏原文|显示原文"
     - "检测到.*语言"
+    # --- Timekettle ---
+    - "AI快速翻译"
+    - "←.*翻译"
+    - "反馈"
   # 锚点标记列表：用于清理连续截图时的文字残留
   # OCR 结果中任一锚点及其之前的所有内容将被丢弃
   anchor_markers:
@@ -53,12 +57,11 @@ ui_noise_filter:
 #   preset 可选: top_source | bottom_source | left_right_conversation | left_right_conversation_bubble | source_only | full_page
 # ============================================================
 extraction:
-  # 当前不指定 preset → CJK 字符分流（全图 OCR，按中文字符自动分离原文/翻译）
-  # 处理 Timekettle 对话截图时取消下面注释:
-  # preset: "left_right_conversation_bubble"
+  preset: "left_right_conversation_bubble"
+  # 不指定 preset 时 → CJK 字符分流（全图 OCR，按中文字符自动分离原文/翻译）
 
 # 气泡检测配置（left_right_conversation_bubble 预设专用）
-# 通过检测白色圆角气泡 + 文字颜色分类，自动提取对话原文与译文
+# 通过检测白色圆角气泡 + K-Means 自适应色彩聚类，自动提取对话原文与译文
 bubble_detection:
   white_threshold: 240        # 灰度二值化阈值，用于提取白色气泡区域（0-255）
   min_bubble_area: 5000       # 最小气泡面积（像素），过滤小噪点
@@ -66,9 +69,6 @@ bubble_detection:
   aspect_ratio_range: [0.3, 3.0]  # 有效气泡宽高比范围
   exclusion_top: 0.05         # 顶部排除比例（过滤标题栏等 UI）
   exclusion_bottom: 0.10      # 底部排除比例（过滤导航栏等 UI）
-  color_h_ranges:             # HSV 色调范围，用于文字颜色分类
-    green: [35, 85]            # 绿色文字 → 英文原文
-    blue: [90, 150]            # 蓝色文字 → 中文原文
 
 # 语种映射表（文件夹名 → 可读中文名，支持用户扩展）
 language_mapping:
