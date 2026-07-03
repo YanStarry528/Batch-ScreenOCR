@@ -1,0 +1,33 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Project data (input images + output results)
+data/
+
+# Claude Code internal
+.claude/
+
+# Debug / temp files
+debug_*.txt
+
+# Python version pin (personal)
+.python-version

@@ -1,0 +1,112 @@
+# 全局基本配置
+global:
+  mode: "standard" # 运行模式: standard(标准双层), minimalist(极简单层), custom(自定义)
+  output_dir: "./data/output"
+  log_level: "INFO"
+  export_txt: true                    # 是否额外按环境导出 txt 格式（_source.txt / _cn.txt）
+
+# 目录扫描规则
+scan_rules:
+  allowed_extensions: [".jpg", ".jpeg", ".png", ".webp"]
+  enable_env_folder: true # 是否启用二级环境文件夹识别
+  max_depth: 3            # 扫描最大深度
+  default_env: "无环境"    # 缺失环境文件夹时的默认填充值
+
+# 图像处理规则
+image_processing:
+  sort_by: "filename"    # 排序规则: filename(文件名数字), mtime(修改时间)
+  enable_deduplication: true # 是否开启去重
+  hash_method: "phash"   # 去重算法: phash, md5
+  hash_threshold: 4      # pHash 汉明距离阈值（<=4 视为重复）
+
+# OCR 引擎配置
+ocr_config:
+  engine_type: "paddleocr"      # 预留: paddleocr, baidu, volcano, alibaba
+  lang: "ch"                    # 识别语言模型：ch(中英), en(英文), latin(拉丁语系), japan(日), korean(韩)
+  use_angle_cls: true           # 是否启用文本方向分类
+  use_onnx: false               # ONNX Runtime 回退（需额外安装 onnxruntime）
+  min_confidence: 0.3           # OCR 文本置信度阈值（0-1），低于此值的识别结果将被丢弃
+
+# UI 噪音过滤（适配各种翻译 App 的固定界面元素）
+ui_noise_filter:
+  enabled: true                      # 是否启用 UI 噪音过滤
+  # 排除区域（按图像比例），在此区域内的文本直接丢弃
+  exclusion_zones:
+    top: 0.04                         # 顶部 4%（仅 iOS 状态栏时钟，保留 app 标题供锚点清理）
+    bottom: 0.10                       # 底部 10%（含关闭按钮、导航栏）
+    left: 0.0                          # 左侧排除（通常为 0）
+    right: 0.0                         # 右侧排除（通常为 0）
+  # 排除文本模式（正则表达式，命中即丢弃）
+  exclusion_patterns:
+    # --- Apple Translate ---
+    - "正在自动翻译"
+    - "隐藏原文|显示原文"
+    - "检测到.*语言"
+  # 锚点标记列表：用于清理连续截图时的文字残留
+  # OCR 结果中任一锚点及其之前的所有内容将被丢弃
+  anchor_markers:
+    - "实时翻译"      # Apple Translate 标题
+
+# ============================================================
+# 提取区域配置
+# 不指定 preset → 自动回退到 CJK 字符分流模式
+#   preset 可选: top_source | bottom_source | left_right_conversation | left_right_conversation_bubble | source_only | full_page
+# ============================================================
+extraction:
+  # 当前不指定 preset → CJK 字符分流（全图 OCR，按中文字符自动分离原文/翻译）
+  # 处理 Timekettle 对话截图时取消下面注释:
+  # preset: "left_right_conversation_bubble"
+
+# 气泡检测配置（left_right_conversation_bubble 预设专用）
+# 通过检测白色圆角气泡 + 文字颜色分类，自动提取对话原文与译文
+bubble_detection:
+  white_threshold: 240        # 灰度二值化阈值，用于提取白色气泡区域（0-255）
+  min_bubble_area: 5000       # 最小气泡面积（像素），过滤小噪点
+  morph_kernel_size: 7        # 形态学闭运算核大小，用于弥合气泡尾部小三角
+  aspect_ratio_range: [0.3, 3.0]  # 有效气泡宽高比范围
+  exclusion_top: 0.05         # 顶部排除比例（过滤标题栏等 UI）
+  exclusion_bottom: 0.10      # 底部排除比例（过滤导航栏等 UI）
+  color_h_ranges:             # HSV 色调范围，用于文字颜色分类
+    green: [35, 85]            # 绿色文字 → 英文原文
+    blue: [90, 150]            # 蓝色文字 → 中文原文
+
+# 语种映射表（文件夹名 → 可读中文名，支持用户扩展）
+language_mapping:
+  # 常用语言
+  en: "英语"
+  zh-cn: "中文简体"
+  zh-tw: "中文繁体"
+  ja: "日语"
+  ko: "韩语"
+  fr: "法语"
+  de: "德语"
+  es: "西班牙语"
+  pt: "葡萄牙语"
+  ru: "俄语"
+  ar: "阿拉伯语"
+  it: "意大利语"
+  th: "泰语"
+  vi: "越南语"
+  id: "印尼语"
+  ms: "马来语"
+  hi: "印地语"
+  nl: "荷兰语"
+  pl: "波兰语"
+  tr: "土耳其语"
+  sv: "瑞典语"
+  da: "丹麦语"
+  fi: "芬兰语"
+  no: "挪威语"
+  cs: "捷克语"
+  ro: "罗马尼亚语"
+  hu: "匈牙利语"
+  uk: "乌克兰语"
+  he: "希伯来语"
+  # 中国少数民族语言
+  zh_zhuang: "广西壮语"
+  bo: "藏语"
+  ug: "维吾尔语"
+  mn: "蒙古语"
+  # 特殊场景
+  "中英": "中英对话"
+  
