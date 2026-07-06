@@ -11,7 +11,8 @@
 ### 核心特性
 
 - **布局预设，零坐标配置** — 内置 5 种常见布局预设，选个名字即可，无需手工量像素
-- **多翻译 App 噪声过滤** — 内置 Apple/Google/有道/DeepL/Papago 等 UI 关键词过滤，支持正则扩展
+- **智能气泡切分** — Y 轴间距动态切分对话气泡 + 语种聚合分离原文/译文，替代传统 OpenCV 形态学检测
+- **多翻译 App 噪声过滤** — 内置 Apple/Google/有道/DeepL/Papago/Timekettle 等 UI 关键词过滤，支持正则扩展
 - **连续截图去重** — pHash 图像级去重 + 跨图文本级去重（自动裁剪重叠残影）
 - **多格式导出** — Excel、CSV、JSON、Markdown、TXT 五种格式同时输出
 - **人工校对 UI** — Tkinter 轻量界面，支持逐张校对修正
@@ -75,7 +76,8 @@ data/input/
 |--------|---------|
 | `top_source` | 原文在上半部分，翻译在下半部分（Apple/Google/有道翻译竖屏） |
 | `bottom_source` | 翻译在上半部分，原文在下半部分 |
-| `left_right_conversation` | 左右双面板对话模式（如 Timekettle 对话翻译） |
+| `left_right_conversation` | 左右双面板对话模式，手动按区域裁剪左右半屏 |
+| `left_right_conversation_bubble` | 左右对话模式，全图一次 OCR + Y 轴间距切分气泡 + 语种聚合（推荐 Timekettle 等） |
 | `source_only` | 仅提取原文，无翻译区域（阅读/字幕截图） |
 | `full_page` | 全图作为原文识别，不区分原文和翻译 |
 
@@ -222,6 +224,9 @@ Batch-ScreenOCR/
 │   ├── scanner.py          # 目录扫描 & 元数据提取
 │   ├── processor.py        # 图像去重 & 文本清洗 & 语言检测
 │   ├── ocr_engine.py       # OCR 引擎（PaddleOCR + 三层噪声过滤 + Panel 提取）
+│   ├── filter.py           # 三层噪音过滤模块（空间/模式/锚点）
+│   ├── layout_analyzer.py  # 动态气泡切分 + 语种聚合（替代形态学检测）
+│   ├── bubble_detector.py  # [已废弃] 旧版 OpenCV 气泡检测，不再调用
 │   └── exporter.py         # 多格式导出（xlsx/csv/json/md/txt）
 ├── ui/
 │   └── verifier.py         # Tkinter 人工校对 UI
