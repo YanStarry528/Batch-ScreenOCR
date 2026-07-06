@@ -149,16 +149,18 @@ class LayoutAnalyzer:
             english_text, chinese_text = self.group_by_language(bubble)
 
             # 黄金准则：首行含中文 → 左说话人（蓝字头），首行不含中文 → 右说话人（绿字头）
+            # 左说话人视角：看到的是对方的英文原文 + 自己的中文翻译
+            # 右说话人视角：看到的是对方的中文原文 + 自己的英文翻译
             if self.is_chinese(first_line_text):
-                # 左说话人：中文 = 译文，英文 = 原文
+                # 左说话人：原文 = 英文（对方说的），译文 = 中文（翻译给自己看）
                 speaker = "左说话人"
                 text_source = english_text
                 text_cn = chinese_text
             else:
-                # 右说话人：英文 = 原文，中文 = 译文
+                # 右说话人：原文 = 中文（对方说的），译文 = 英文（翻译给自己看）
                 speaker = "右说话人"
-                text_source = english_text
-                text_cn = chinese_text
+                text_source = chinese_text
+                text_cn = english_text
 
             if self.debug_coordinates:
                 side_mark = "左(蓝)" if self.is_chinese(first_line_text) else "右(绿)"
