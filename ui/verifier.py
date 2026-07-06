@@ -75,10 +75,10 @@ class HumanVerifierApp:
 
         result = []
         for g in groups.values():
-            g["left_source"] = "\n---\n".join(g["left_source"]) if g["left_source"] else ""
-            g["left_cn"] = "\n---\n".join(g["left_cn"]) if g["left_cn"] else ""
-            g["right_source"] = "\n---\n".join(g["right_source"]) if g["right_source"] else ""
-            g["right_cn"] = "\n---\n".join(g["right_cn"]) if g["right_cn"] else ""
+            g["left_source"] = "\n".join(g["left_source"]) if g["left_source"] else ""
+            g["left_cn"] = "\n".join(g["left_cn"]) if g["left_cn"] else ""
+            g["right_source"] = "\n".join(g["right_source"]) if g["right_source"] else ""
+            g["right_cn"] = "\n".join(g["right_cn"]) if g["right_cn"] else ""
             result.append(g)
         return result
 
@@ -219,35 +219,27 @@ class HumanVerifierApp:
         group = self.display_groups[self.current_idx]
 
         if self.bubble_mode:
-            # 气泡模式：按 --- 分隔符拆分，回写原始 records
-            left_src_parts = [p.strip() for p in self.left_src_text.get("1.0", tk.END).split("\n---\n")]
-            left_cn_parts = [p.strip() for p in self.left_cn_text.get("1.0", tk.END).split("\n---\n")]
-            right_src_parts = [p.strip() for p in self.right_src_text.get("1.0", tk.END).split("\n---\n")]
-            right_cn_parts = [p.strip() for p in self.right_cn_text.get("1.0", tk.END).split("\n---\n")]
+            # 气泡模式：获取各文本框内容，回写原始 records
+            left_src_text = self.left_src_text.get("1.0", tk.END).strip()
+            left_cn_text = self.left_cn_text.get("1.0", tk.END).strip()
+            right_src_text = self.right_src_text.get("1.0", tk.END).strip()
+            right_cn_text = self.right_cn_text.get("1.0", tk.END).strip()
 
             records = group.get("_records", [])
-            left_idx = 0
-            right_idx = 0
             for rec in records:
                 speaker = rec.get("speaker", "")
                 if "左" in speaker:
-                    rec["text_source"] = left_src_parts[left_idx] if left_idx < len(left_src_parts) else ""
-                    rec["text_cn"] = left_cn_parts[left_idx] if left_idx < len(left_cn_parts) else ""
-                    left_idx += 1
+                    rec["text_source"] = left_src_text
+                    rec["text_cn"] = left_cn_text
                 else:
-                    rec["text_source"] = right_src_parts[right_idx] if right_idx < len(right_src_parts) else ""
-                    rec["text_cn"] = right_cn_parts[right_idx] if right_idx < len(right_cn_parts) else ""
-                    right_idx += 1
+                    rec["text_source"] = right_src_text
+                    rec["text_cn"] = right_cn_text
 
             # 回写 display_group 聚合文本
-            group["left_source"] = "\n---\n".join(
-                r["text_source"] for r in records if "左" in r.get("speaker", "") and r.get("text_source"))
-            group["left_cn"] = "\n---\n".join(
-                r["text_cn"] for r in records if "左" in r.get("speaker", "") and r.get("text_cn"))
-            group["right_source"] = "\n---\n".join(
-                r["text_source"] for r in records if "左" not in r.get("speaker", "") and r.get("text_source"))
-            group["right_cn"] = "\n---\n".join(
-                r["text_cn"] for r in records if "左" not in r.get("speaker", "") and r.get("text_cn"))
+            group["left_source"] = left_src_text
+            group["left_cn"] = left_cn_text
+            group["right_source"] = right_src_text
+            group["right_cn"] = right_cn_text
         else:
             group["text_source"] = self.src_text.get("1.0", tk.END).strip()
             group["text_cn"] = self.tgt_text.get("1.0", tk.END).strip()
