@@ -70,6 +70,14 @@ bubble_detection:
   exclusion_top: 0.05         # 顶部排除比例（过滤标题栏等 UI）
   exclusion_bottom: 0.10      # 底部排除比例（过滤导航栏等 UI）
 
+# 坐标聚类分析配置（left_right_conversation_bubble 预设专用）
+# 全语种通用：Y 轴间距切分气泡 + X 轴几何重心定左右 + Y 轴最大间隙分离原文/译文
+layout_analysis:
+  vertical_gap_multiplier: 2.2  # 同气泡纵向级联阈值：相邻行 Y 距 > N 倍行高 → 切分气泡
+  left_xmin_boundary: 0.10      # 强左信号：气泡左边界 < 0.10W 且右边界 < right_xmax_boundary → 左说话人
+  right_xmax_boundary: 0.85     # 强右信号：气泡右边界 > 0.85W → 右说话人
+  debug_coordinates: false      # 开启后打印每个气泡的坐标与归属，用于调优阈值
+
 # 语种映射表（文件夹名 → 可读中文名，支持用户扩展）
 language_mapping:
   # 常用语言
