@@ -14,27 +14,28 @@ from typing import Dict, Any, Tuple, List
 
 from paddleocr import PaddleOCR
 from core.processor import DataProcessor
+from core.filter import NoiseFilter
+from core.layout_analyzer import LayoutAnalyzer
 
 
 class DualZoneOCREngine:
-    """双区 OCR 引擎：整图识别 → 三层噪音过滤 → 语言特征分流 → 锚点清理。
+    """双区 OCR 引擎：全图识别 → 噪音过滤 → 坐标聚类 / CJK 字符分流。
 
-    三层过滤：
-      1. 空间层 — 排除图像顶部/底部的 UI 固定区域
-      2. 模式层 — 排除匹配 exclusion_patterns 的文本行
-      3. 锚点层 — 利用锚点词清理连续截图的文字重叠残留
-
-    文本分流：
-      - 包含 CJK 字符的行 → text_cn（翻译端）
-      - 不含 CJK 字符的行 → text_source（源语言端）
+    两种工作模式：
+      - 气泡模式（preset: left_right_conversation_bubble）：
+        全图一次 OCR → NoiseFilter 三层过滤 → LayoutAnalyzer 坐标聚类
+      - Panel 模式（其他 preset / 手动 panels）：
+        按配置区域裁剪 → 分区 OCR → 标签归属
+      - CJK 回退（无 preset 无 panels）：
+        全图 OCR → CJK 字符检测分流原文/译文
     """
 
+    # CJK 字符分流正则（仅用于回退模式）
     _RE_CJK = re.compile(
         r"[一-鿿㐀-䶿豈-﫿"
         r"぀-ゟ゠-ヿ"       # 日文假名
         r"가-힯]"           # 韩文
     )
-    _RE_TIME = re.compile(r"^\d{2}:\d{2}$")
 
     # 预设布局 → panels 配置映射，用户只需选 preset 名称，无需手动写坐标
     _PRESETS: Dict[str, List[Dict[str, Any]]] = {
@@ -62,22 +63,13 @@ class DualZoneOCREngine:
     def __init__(self, config: Dict[str, Any]):
         self.config = config
         self.ocr_cfg = config.get("ocr_config", {})
-
-        # OCR 置信度阈值（可配置）
         self.min_confidence = self.ocr_cfg.get("min_confidence", 0.3)
 
-        # 加载 UI 噪音过滤配置
-        noise_cfg = config.get("ui_noise_filter", {})
-        self._noise_enabled = noise_cfg.get("enabled", True)
-        self._zones = noise_cfg.get("exclusion_zones", {})
-        self._patterns = noise_cfg.get("exclusion_patterns", [])
-        # 兼容旧配置 anchor_marker (字符串) 和新配置 anchor_markers (列表)
-        anchors_raw = noise_cfg.get("anchor_markers", None)
-        if anchors_raw is None:
-            anchor_single = noise_cfg.get("anchor_marker", "")
-            self._anchors = [anchor_single] if anchor_single else []
-        else:
-            self._anchors = anchors_raw
+        # 噪音过滤器（三层过滤）
+        self.noise_filter = NoiseFilter(config)
+
+        # 坐标聚类分析器（替代形态学气泡检测）
+        self.layout_analyzer = LayoutAnalyzer(config)
 
         # 加载 Panel 区域提取配置（preset 优先 → 手动 panels → None 回退 CJK 分流）
         extraction_cfg = config.get("extraction") or {}
@@ -88,7 +80,8 @@ class DualZoneOCREngine:
         else:
             self._panels = extraction_cfg.get("panels", None)
             if preset_name:
-                print(f"[OCR] 未知预设 '{preset_name}'，已回退到 panels 配置或 CJK 分流模式。可用预设: {list(self._PRESETS.keys())}")
+                print(f"[OCR] 未知预设 '{preset_name}'，已回退到 panels 配置或 CJK 分流模式。"
+                      f"可用预设: {list(self._PRESETS.keys())}")
 
         self._disable_mkldnn_via_api()
 
@@ -128,166 +121,82 @@ class DualZoneOCREngine:
             kwargs["use_onnx"] = True
         return kwargs
 
-    # ──────────── 三层过滤逻辑 ────────────
+    # ──────────── 图片加载 ────────────
 
     @staticmethod
-    def _box_center(box, img_w: int, img_h: int) -> Tuple[float, float]:
-        """计算 4 点文本框在图像中的相对中心坐标 (x_ratio, y_ratio)。"""
-        xs = [p[0] for p in box]
-        ys = [p[1] for p in box]
-        cx = sum(xs) / (4 * img_w)
-        cy = sum(ys) / (4 * img_h)
-        return cx, cy
-
-    def _is_in_exclusion_zone(self, x_ratio: float, y_ratio: float) -> bool:
-        """判断一个点是否落在配置的排除区域内。"""
-        top = self._zones.get("top", 0.0)
-        bottom = self._zones.get("bottom", 0.0)
-        left = self._zones.get("left", 0.0)
-        right = self._zones.get("right", 0.0)
-        return (
-            y_ratio < top
-            or y_ratio > (1.0 - bottom)
-            or x_ratio < left
-            or x_ratio > (1.0 - right)
-        )
-
-    def _matches_exclusion(self, text: str) -> bool:
-        """检查文本是否命中排除模式（正则匹配）。兼容普通字符串和正则表达式。"""
-        for pat in self._patterns:
-            try:
-                if re.search(pat, text):
-                    return True
-            except re.error:
-                # 兼容旧配置：如果不是合法正则，回退到子字符串包含匹配
-                if pat in text:
-                    return True
-        return False
-
-    def _is_isolated_close_button(self, text: str, x_ratio: float, y_ratio: float) -> bool:
-        """识别孤立的关闭按钮字符（通常是右下角的 X 或 ×）。"""
-        stripped = text.strip()
-        if stripped in ("X", "×", "✕", "✖", "✗", "✘", "╳", "关闭", "Close", "CLOSE"):
-            if y_ratio > 0.85 and x_ratio > 0.55:
-                return True
-        return False
-
-    def _clean_bleed(self, text: str) -> str:
-        """利用锚点词列表清理截图重叠残留。
-
-        遍历所有锚点，找到文本中最后出现的那个锚点位置，
-        将其及其之前的所有内容丢弃（即只保留最后一个锚点之后的内容）。
-        """
-        if not self._anchors:
-            return text
-        best_idx = -1
-        best_len = 0
-        for anchor in self._anchors:
-            idx = text.rfind(anchor)  # 用 rfind 找最后一次出现，只保留最后锚点之后的内容
-            if idx != -1:
-                end = idx + len(anchor)
-                if end > best_idx + best_len:
-                    best_idx = idx
-                    best_len = len(anchor)
-        if best_idx == -1:
-            return text
-        rest = text[best_idx + best_len:].strip()
-        # 去掉开头可能残留的逗号、句号等标点
-        rest = re.sub(r"^[,，.。、;；:：!！?？\s]+", "", rest)
-        return rest
-
-    # ──────────── 跨图文本去重 ────────────
-
-    @staticmethod
-    def _dedupe_cross_image(current_text: str, prev_text: str) -> str:
-        """去掉当前文本中与上一张图片重叠的前缀/后缀部分。
-
-        使用 difflib 寻找最长公共子串：如果上一张文本的尾部内容
-        出现在了当前文本的开头部分，说明是截图重叠残留，将其裁剪。
-        """
-        if not prev_text or not current_text:
-            return current_text
-        import difflib
-        sm = difflib.SequenceMatcher(None, prev_text, current_text)
-        match = sm.find_longest_match(0, len(prev_text), 0, len(current_text))
-        # 如果重叠部分超过上一张文本的 50% 且在当前位置开头附近（b < 10），才清理
-        if match.size > len(prev_text) * 0.5 and match.b < 10:
-            return current_text[match.b + match.size:].strip()
-        return current_text
-
-    # ──────────── 主入口 ────────────
-
-    def extract_dual_text(self, img_path: str, prev_source: str = "", prev_cjk: str = "") -> Tuple[str, str]:
-        """
-        对整张截图做 OCR，经过三层噪音过滤后按语言特征分流。
-
-        Args:
-            img_path: 图片文件路径。
-            prev_source: 上一张图片的 text_source，用于跨图文本去重。
-            prev_cjk: 上一张图片的 text_cn，用于跨图文本去重。
-
-        返回 (text_source, text_cn)。
-        OCR 失败或图片无法读取时返回 ("", "")。
-        """
+    def _load_image(img_path: str):
+        """加载图片，返回 BGR 图像或 None。"""
         try:
             img = cv2.imdecode(
                 np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR
             )
         except Exception as e:
             print(f" 读取图片失败: {img_path}, 错误: {e}")
-            return "", ""
-
+            return None
         if img is None:
             print(f" 图片解码为空，跳过: {img_path}")
-            return "", ""
+        return img
 
-        img_h, img_w = img.shape[:2]
+    # ──────────── 全图 OCR ────────────
 
+    def _ocr_full_image(self, img: np.ndarray) -> List[Tuple[List, str, float]]:
+        """对整张图片执行 OCR，返回带坐标的文本块列表。
+
+        Returns:
+            [(box_4points, text, confidence), ...]
+            识别失败返回空列表。
+        """
         try:
             result = self.ocr.ocr(img, cls=True)
         except Exception as e:
             print(f" OCR 运行阶段发生非致命错误: {e}")
-            return "", ""
+            return []
 
         if not result or not result[0]:
+            return []
+
+        blocks = []
+        for line in result[0]:
+            box = line[0]         # [[x1,y1],[x2,y2],[x3,y3],[x4,y4]]
+            text = line[1][0].strip()
+            confidence = line[1][1]
+            blocks.append((box, text, confidence))
+
+        return blocks
+
+    # ──────────── CJK 字符分流回退模式 ────────────
+
+    def extract_dual_text(self, img_path: str, prev_source: str = "", prev_cjk: str = "") -> Tuple[str, str]:
+        """对整张截图做 OCR，经过三层噪音过滤后按语言特征分流。
+
+        这是无 preset 配置时的回退模式：通过 CJK 字符检测分离原文与翻译。
+
+        Args:
+            img_path: 图片文件路径。
+            prev_source: 上一张图片的 text_source，用于跨图文本去重。
+            prev_cjk: 上一张图片的 text_cn，用于跨图文本去重。
+
+        Returns:
+            (text_source, text_cn)。OCR 失败时返回 ("", "")。
+        """
+        img = self._load_image(img_path)
+        if img is None:
             return "", ""
+
+        img_h, img_w = img.shape[:2]
+        blocks = self._ocr_full_image(img)
 
         source_lines: List[str] = []
         cjk_lines: List[str] = []
         excluded_count = 0
 
-        for line in result[0]:
-            box = line[0]         # [[x1,y1],[x2,y2],[x3,y3],[x4,y4]]
-            text = line[1][0].strip()
-            confidence = line[1][1]
-
-            # 置信度 / 空行过滤
-            if confidence < self.min_confidence or not text:
-                continue
-            # 时间格式过滤
-            if self._RE_TIME.match(text):
+        for box, text, confidence in blocks:
+            # 综合过滤
+            if self.noise_filter.should_exclude(text, box, img_w, img_h, confidence, self.min_confidence):
+                excluded_count += 1
                 continue
 
-            # === 三层噪音过滤 ===
-            if self._noise_enabled:
-                x_ratio, y_ratio = self._box_center(box, img_w, img_h)
-
-                # 第一层：空间排除区域
-                if self._is_in_exclusion_zone(x_ratio, y_ratio):
-                    excluded_count += 1
-                    continue
-
-                # 第一层（补充）：孤立的关闭按钮
-                if self._is_isolated_close_button(text, x_ratio, y_ratio):
-                    excluded_count += 1
-                    continue
-
-                # 第二层：模式匹配
-                if self._matches_exclusion(text):
-                    excluded_count += 1
-                    continue
-
-            # --- CJK 字符分流 ---
+            # CJK 字符分流
             if self._RE_CJK.search(text):
                 cjk_lines.append(text)
             else:
@@ -296,16 +205,15 @@ class DualZoneOCREngine:
         text_source = " ".join(source_lines)
         text_cjk = " ".join(cjk_lines)
 
-        # 第三层：锚点清理（截图重叠残留）
-        if self._noise_enabled:
-            text_cjk = self._clean_bleed(text_cjk)
+        # 锚点清理 + 跨图去重
+        if self.noise_filter._enabled:
+            text_cjk = self.noise_filter.clean_bleed(text_cjk)
 
         if excluded_count > 0:
             print(f"  已过滤 {excluded_count} 条 UI 噪音行")
 
-        # 跨图文本去重：去掉与上一张图片重叠的内容
-        text_source = self._dedupe_cross_image(text_source, prev_source)
-        text_cjk = self._dedupe_cross_image(text_cjk, prev_cjk)
+        text_source = self.noise_filter.dedupe_cross_image(text_source, prev_source)
+        text_cjk = self.noise_filter.dedupe_cross_image(text_cjk, prev_cjk)
 
         return (
             DataProcessor.clean_text(text_source),
@@ -317,41 +225,33 @@ class DualZoneOCREngine:
     def _ocr_region(self, img_region: np.ndarray) -> str:
         """对裁剪后的图像区域做 OCR，返回清理后的纯文本。
 
-        应用模式过滤（Layer 2）和锚点清理（Layer 3），
-        跳过空间过滤（Layer 1），因为区域已经通过裁剪精确指定。
+        应用模式过滤和锚点清理，跳过空间过滤（区域已通过裁剪精确指定）。
         """
         if img_region.size == 0:
             return ""
-        try:
-            result = self.ocr.ocr(img_region, cls=True)
-        except Exception as e:
-            print(f"  区域 OCR 错误: {e}")
-            return ""
-        if not result or not result[0]:
-            return ""
+        blocks = self._ocr_full_image(img_region)
 
         kept_lines: List[str] = []
         excluded_count = 0
-        for line in result[0]:
-            text = line[1][0].strip()
-            confidence = line[1][1]
+        rh, rw = img_region.shape[:2]
 
-            if confidence < self.min_confidence or not text:
+        for box, text, confidence in blocks:
+            # 仅应用模式过滤（空间过滤对裁剪区域无意义）
+            if not text or not text.strip():
                 continue
-            if self._RE_TIME.match(text):
+            if confidence < self.min_confidence:
                 continue
-
-            if self._noise_enabled:
-                if self._matches_exclusion(text):
-                    excluded_count += 1
-                    continue
-
+            if self.noise_filter.is_time_format(text):
+                continue
+            if self.noise_filter._enabled and self.noise_filter.matches_exclusion(text):
+                excluded_count += 1
+                continue
             kept_lines.append(text)
 
         text = " ".join(kept_lines)
 
-        if self._noise_enabled:
-            text = self._clean_bleed(text)
+        if self.noise_filter._enabled:
+            text = self.noise_filter.clean_bleed(text)
 
         if excluded_count > 0:
             print(f"  已过滤 {excluded_count} 条 UI 噪音行")
@@ -361,32 +261,20 @@ class DualZoneOCREngine:
         """按 extraction.panels 配置，对每个 panel 的指定区域做 OCR 提取。
 
         每个 panel 定义了一个独立的提取单元（如一个说话人、一个翻译方向）。
-        对每个 panel：
-          - 裁剪 source_zone 区域 → OCR → text_source
-          - 裁剪 translation_zone 区域 → OCR → text_cn
-          - label 作为 speaker 标识（空字符串则不标注）
 
-        特殊模式：当 panel 含有 mode="bubble" 时，触发气泡检测模式，
-        委托给 BubbleDetector 进行白色圆角气泡识别与颜色分类提取。
+        特殊模式：当 panel 含有 mode="bubble" 时，触发坐标聚类模式，
+        委托给 LayoutAnalyzer 进行几何空间关系的对话气泡解耦。
 
         Returns:
             [{ "speaker": "", "text_source": "...", "text_cn": "..." }, ...]
-            有多少个 panel/bubble 就返回多少个 dict。
         """
-        # --- 气泡模式分支 ---
+        # --- 气泡模式分支：全图 OCR → 坐标聚类 ---
         if self._panels and len(self._panels) == 1 and self._panels[0].get("mode") == "bubble":
-            return self._extract_by_bubbles(img_path)
+            return self._extract_by_layout_analysis(img_path)
 
-        try:
-            img = cv2.imdecode(
-                np.fromfile(img_path, dtype=np.uint8), cv2.IMREAD_COLOR
-            )
-        except Exception as e:
-            print(f" 读取图片失败: {img_path}, 错误: {e}")
-            return [{"speaker": p.get("label", ""), "text_source": "", "text_cn": ""} for p in self._panels]
-
+        # --- 标准 Panel 模式：按区域裁剪 OCR ---
+        img = self._load_image(img_path)
         if img is None:
-            print(f" 图片解码为空，跳过: {img_path}")
             return [{"speaker": p.get("label", ""), "text_source": "", "text_cn": ""} for p in self._panels]
 
         img_h, img_w = img.shape[:2]
@@ -400,13 +288,11 @@ class DualZoneOCREngine:
             text_source = ""
             text_cn = ""
 
-            # 提取原文区域
             if src_zone and len(src_zone) == 4:
                 y1, x1, y2, x2 = self._get_crop_bound(img_h, img_w, src_zone)
                 crop = img[y1:y2, x1:x2]
                 text_source = self._ocr_region(crop)
 
-            # 提取翻译区域
             if tgt_zone and len(tgt_zone) == 4:
                 y1, x1, y2, x2 = self._get_crop_bound(img_h, img_w, tgt_zone)
                 crop = img[y1:y2, x1:x2]
@@ -420,20 +306,68 @@ class DualZoneOCREngine:
 
         return results
 
-    # ──────────── 气泡检测提取 ────────────
+    # ──────────── 坐标聚类提取（替代气泡检测）────────────
 
-    def _extract_by_bubbles(self, img_path: str) -> List[Dict[str, str]]:
-        """使用气泡检测模式提取对话文本。
+    def _extract_by_layout_analysis(self, img_path: str) -> List[Dict[str, str]]:
+        """全图一次 OCR → 噪音过滤 → 坐标聚类分析。
 
-        委托给 BubbleDetector 进行白色圆角气泡识别 + 颜色分类，
-        按气泡从上到下输出每组原文与译文。
+        这是 left_right_conversation_bubble 预设的核心实现：
+          1. 整图送入 PaddleOCR，获取所有文本块及其绝对坐标
+          2. NoiseFilter 过滤 UI 噪音
+          3. LayoutAnalyzer 按几何空间关系聚类气泡并分离原文/译文
 
         Returns:
-            [{ "speaker": "绿色气泡(右)"|"蓝色气泡(左)", "text_source": "...", "text_cn": "..." }, ...]
+            [{speaker, text_source, text_cn}, ...] 按气泡从上到下排列。
         """
-        from core.bubble_detector import BubbleDetector
-        detector = BubbleDetector(self.config)
-        return detector.extract_bubble_text(img_path, self)
+        img = self._load_image(img_path)
+        if img is None:
+            return []
+
+        img_h, img_w = img.shape[:2]
+
+        # 1. 全图一次 OCR
+        all_blocks = self._ocr_full_image(img)
+
+        # 2. 三层噪音过滤
+        clean_blocks: List[Tuple[List, str, float]] = []
+        excluded_count = 0
+        for box, text, confidence in all_blocks:
+            if self.noise_filter.should_exclude(text, box, img_w, img_h, confidence, self.min_confidence):
+                excluded_count += 1
+                continue
+            clean_blocks.append((box, text, confidence))
+
+        if excluded_count > 0:
+            print(f"  已过滤 {excluded_count} 条 UI 噪音行")
+
+        if not clean_blocks:
+            print(f"  过滤后无有效文本，回退到 CJK 分流模式")
+            src, cn = self.extract_dual_text(img_path)
+            if src or cn:
+                return [{"speaker": "", "text_source": src, "text_cn": cn}]
+            return []
+
+        # 3. 坐标聚类分析
+        bubble_results = self.layout_analyzer.analyze(clean_blocks, img_w, img_h)
+
+        if not bubble_results:
+            print(f"  坐标聚类未发现气泡，回退到 CJK 分流模式")
+            src, cn = self.extract_dual_text(img_path)
+            if src or cn:
+                return [{"speaker": "", "text_source": src, "text_cn": cn}]
+            return []
+
+        print(f"  坐标聚类发现 {len(bubble_results)} 个对话气泡")
+
+        # 4. 锚点清理 + 文本清洗
+        for r in bubble_results:
+            if self.noise_filter._enabled:
+                r["text_source"] = self.noise_filter.clean_bleed(r["text_source"])
+                r["text_cn"] = self.noise_filter.clean_bleed(r["text_cn"])
+            r["text_source"] = DataProcessor.clean_text(r["text_source"])
+            r["text_cn"] = DataProcessor.clean_text(r["text_cn"])
+
+        return bubble_results
 
     # ──────────── 语言检测 ────────────
 
@@ -445,7 +379,7 @@ class DualZoneOCREngine:
         """
         return DataProcessor.detect_language(text_source)
 
-    # ──────────── 区域裁剪 OCR（备用）────────────
+    # ──────────── 区域裁剪工具 ────────────
 
     def _get_crop_bound(
         self, img_h: int, img_w: int, zone: list
@@ -459,18 +393,3 @@ class DualZoneOCREngine:
             )
         else:
             return zone[0], zone[1], zone[2], zone[3]
-
-    def _run_ocr(self, img_crop: np.ndarray) -> str:
-        if img_crop.size == 0:
-            return ""
-        try:
-            result = self.ocr.ocr(img_crop, cls=True)
-            if not result or not result[0]:
-                return ""
-            lines = [
-                line[1][0] for line in result[0] if line[1][1] > 0.5
-            ]
-            return " ".join(lines)
-        except Exception as e:
-            print(f"OCR execution error: {e}")
-            return ""
